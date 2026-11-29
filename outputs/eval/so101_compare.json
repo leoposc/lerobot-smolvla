@@ -1,0 +1,16 @@
+{
+  "outputs/train/so101_custom_smolvla/checkpoints/last/pretrained_model/": {
+    "type": "custom_smolvla",
+    "val_loss": 0.2545030555304359,
+    "chunk_mae": 7.171572346741415,
+    "first_mae": 2.865238806780647,
+    "n_samples": 136
+  },
+  "outputs/train/so101_smolvla/checkpoints/last/pretrained_model/": {
+    "type": "smolvla",
+    "val_loss": 0.25438881008064046,
+    "chunk_mae": 6.9259449468825975,
+    "first_mae": 2.906582902459537,
+    "n_samples": 136
+  }
+}
