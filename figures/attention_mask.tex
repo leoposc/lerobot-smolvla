@@ -1,0 +1,68 @@
+\documentclass{standalone}
+\usepackage{tikz}
+\begin{document}
+\definecolor{vlmfill}{RGB}{214,230,248}
+\newcommand{\shp}[1]{{\scriptsize\color{black!65}$#1$}}
+\tikzset{
+  base/.style={draw, rounded corners=2pt, align=center, font=\footnotesize,
+               inner sep=3pt, minimum height=7mm, line width=0.6pt},
+  frozen/.style={base, fill=vlmfill, draw=vlmdraw},
+  train/.style={base, fill=aefill, draw=aedraw},
+  op/.style={base, fill=opfill, draw=opdraw},
+  data/.style={base, fill=white, draw=black!70, dashed},
+  cache/.style={base, fill=cachefill, draw=cachedraw, line width=0.9pt},
+  arr/.style={-{Stealth[length=2.2mm]}, line width=0.7pt},
+  lbl/.style={font=\scriptsize, inner sep=1.5pt},
+  group/.style={draw=black!50, dashed, rounded corners=4pt, inner sep=8pt},
+  ttl/.style={font=\bfseries\small, align=left},
+}
+\begin{tikzpicture}[mfill/.style={fill=vlmfill, draw=none}, mframe/.style={draw=black, line width=0.6pt}]
+
+\node[ttl, anchor=south west] at (0,1.0) {(a) Prefill: prefix self-attention \shp{(N \times N)}};
+\fill[mfill] (0,0) rectangle (4.6,-4.6);     % img+lang rows -> img+lang cols
+\fill[mfill] (0,-4.6) rectangle (5.0,-5.0);  % state row -> all cols
+\draw[mframe] (0,0) rectangle (5.0,-5.0);
+\draw[black!60] (2.8,0) -- (2.8,-5.0) (4.6,0) -- (4.6,-5.0);
+\draw[black!60] (0,-2.8) -- (5.0,-2.8) (0,-4.6) -- (5.0,-4.6);
+\node[lbl, above] at (1.4,0) {images ($64\,n_\text{cam}$)};
+\node[lbl, above] at (3.7,0) {language ($L$)};
+\node[lbl, above] at (4.8,0) {st.};
+\node[lbl, left]  at (0,-1.4) {images};
+\node[lbl, left]  at (0,-3.7) {language};
+\node[lbl, left]  at (0,-4.8) {state};
+\node[lbl, above] at (2.5,0.4) {keys};
+\node[lbl, rotate=90, above] at (-1.3,-2.5) {queries};
+\node[font=\scriptsize, align=left, text width=5.6cm, anchor=north west] at (-0.6,-5.3) {%
+  flags $[0,\dots,0 \mid 0,\dots,0 \mid 1]$: images and language attend bidirectionally to each other;
+  the state token starts a new block: it attends to everything but no image/language token attends to it.};
+
+
+\node[ttl, anchor=south west] at (7.5,1.0) {(b) Denoising, self-attention layers \shp{(50 \times (N{+}50))}};
+\fill[mfill] (7.5,0) rectangle (12.5,-2.4);  % actions -> whole prefix (non-padding)
+\foreach \i in {1,...,8} {
+  \fill[mfill] (12.5,{-(\i-1)*0.3}) rectangle ({12.5+\i*0.3},{-\i*0.3});  % causal, j <= i
+}
+\draw[mframe] (7.5,0) rectangle (14.9,-2.4);
+\draw[black!60] (12.5,0) -- (12.5,-2.4);
+\node[lbl, above] at (10.0,0) {prefix ($N$, from KV cache)};
+\node[lbl, above] at (13.7,0) {actions (50)};
+\node[lbl, left]  at (7.5,-1.2) {actions (50)};
+
+% ---------------- (c) denoising, cross-attention layers: 50 x N ----------------
+\node[ttl, anchor=south west] at (7.5,-3.6) {(c) Denoising, cross-attention layers \shp{(50 \times N)}};
+\fill[mfill] (7.5,-4.6) rectangle (12.5,-7.0);
+\draw[mframe] (7.5,-4.6) rectangle (12.5,-7.0);
+\node[lbl, above] at (10.0,-4.6) {prefix ($N$, from KV cache)};
+\node[lbl, left]  at (7.5,-5.8) {actions (50)};
+
+% ---------------- legend ----------------
+\fill[mfill] (13.2,-5.0) rectangle (13.6,-5.4);
+\draw[mframe] (13.2,-5.0) rectangle (13.6,-5.4);
+\node[lbl, right] at (13.6,-5.2) {attended};
+\draw[mframe] (13.2,-5.7) rectangle (13.6,-6.1);
+\node[lbl, right] at (13.6,-5.9) {masked};
+\node[font=\scriptsize, align=left, text width=10cm, anchor=north west] at (7.5,-7.3) {%
+  Not drawn: padding tokens (padded language tokens, empty cameras) are masked as keys in all three masks
+  and, in (a), also as queries.};
+\end{tikzpicture}
+\end{document}

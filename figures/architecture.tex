@@ -1,0 +1,156 @@
+\documentclass{standalone}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,backgrounds,fit,positioning}
+\begin{document}
+\definecolor{vlmfill}{RGB}{214,230,248}
+\definecolor{vlmdraw}{RGB}{45,100,170}
+\definecolor{aefill}{RGB}{253,224,197}
+\definecolor{aedraw}{RGB}{205,105,20}
+\definecolor{opfill}{RGB}{238,238,238}
+\definecolor{opdraw}{RGB}{110,110,110}
+\definecolor{cachefill}{RGB}{220,240,220}
+\definecolor{cachedraw}{RGB}{50,130,60}
+\newcommand{\shp}[1]{{\scriptsize\color{black!65}$#1$}}
+\tikzset{
+  base/.style={draw, rounded corners=2pt, align=center, font=\footnotesize,
+               inner sep=3pt, minimum height=7mm, line width=0.6pt},
+  frozen/.style={base, fill=vlmfill, draw=vlmdraw},
+  train/.style={base, fill=aefill, draw=aedraw},
+  op/.style={base, fill=opfill, draw=opdraw},
+  data/.style={base, fill=white, draw=black!70, dashed},
+  cache/.style={base, fill=cachefill, draw=cachedraw, line width=0.9pt},
+  arr/.style={-{Stealth[length=2.2mm]}, line width=0.7pt},
+  lbl/.style={font=\scriptsize, inner sep=1.5pt},
+  group/.style={draw=black!50, dashed, rounded corners=4pt, inner sep=8pt},
+  ttl/.style={font=\bfseries\small, align=left},
+}
+\begin{tikzpicture}
+
+\node[ttl, anchor=west] at (-8.7,1.3) {SmolVLA inference (\texttt{SmolVLAPolicy.select\_action})};
+
+% ---------- raw inputs ----------
+\node[data, text width=4.4cm] (cam)  at (-6,0) {Camera images (one per\\ \texttt{image\_features} key)\\ \shp{(3,H,W)},\ range $[0,1]$};
+\node[data, text width=4.2cm] (task) at (0,0)  {Task instruction (string)};
+\node[data, text width=4.2cm] (st)   at (6,0)  {Robot state $s_t$\\ \shp{(d_s)}};
+
+% ---------- preprocessor ----------
+\node[op, text width=17cm] (pre) at (0,-2.0) {\textbf{Preprocessor} (\texttt{make\_custom\_smolvla\_pre\_post\_processors}):
+  rename observations $\rightarrow$ add batch dim $\rightarrow$ append ``\textbackslash n'' to task
+  $\rightarrow$ tokenize (SmolVLM2 tokenizer, \texttt{max\_length}$=48$, pad to longest, right padding)\\
+  $\rightarrow$ move to device $\rightarrow$ normalize (state: MEAN\_STD,\ images: IDENTITY)};
+
+\draw[arr] (cam)  -- (cam  |- pre.north);
+\draw[arr] (task) -- (task |- pre.north);
+\draw[arr] (st)   -- (st   |- pre.north);
+
+% ---------- queue check ----------
+\node[op, text width=7.5cm] (dec) at (0,-3.8) {\texttt{select\_action}: is the action queue empty?\\ (\texttt{len(\_queues[ACTION]) == 0})};
+\draw[arr] (pre) -- (dec);
+
+% ---------- prepare inputs ----------
+\node[op, text width=4.6cm] (pimg) at (-6,-5.9) {\texttt{prepare\_images}: last frame,\\ \texttt{resize\_with\_pad} to $512{\times}512$ (pad 0),\\ $x \mapsto 2x-1$\quad \shp{(B,3,512,512)}\\ missing cams (\texttt{empty\_cameras}): $-1$, mask 0};
+\node[data, text width=4.2cm] (ltok) at (0,-5.9)  {Language tokens + attention mask\\ \shp{(B,L)},\ $L \le 48$};
+\node[op, text width=4.2cm]   (pst)  at (6,-5.9)  {\texttt{prepare\_state}: \texttt{pad\_vector}\\ to \texttt{max\_state\_dim}$=32$\\ \shp{(B,32)}};
+
+\draw[arr] (dec.south) -- ++(0,-0.5) -| (pimg.north);
+\draw[arr] (dec.south) -- ++(0,-0.5) -| (pst.north);
+\draw[arr] (dec.south) -- (ltok.north) node[pos=0.35, right, lbl] {yes};
+
+% ---------- embeddings ----------
+\node[frozen, text width=4.6cm] (sig) at (-6,-8.1) {\textbf{SigLIP vision encoder} (frozen)\\ Conv $16{\times}16$/16 + pos.\ emb.\ $\rightarrow$ 1024 patches\\ 12 Transformer layers, post-LayerNorm\\ \shp{(B,1024,768)}};
+\node[frozen, text width=4.6cm] (con) at (-6,-10.2) {\textbf{Connector} (frozen)\\ pixel shuffle ($r{=}4$)\ \shp{(B,64,12288)}\\ Linear $12288 \to 960$};
+\node[frozen, text width=4.2cm] (emb)   at (0,-10.2) {\texttt{embed\_tokens} (frozen)\\ $49280 \times 960$};
+\node[train,  text width=4.2cm] (sproj) at (6,-10.2) {\texttt{state\_proj} (trainable)\\ Linear $32 \to 960$};
+
+\node[op, text width=4.6cm] (simg)  at (-6,-12.0) {$\times\sqrt{960}$\\ \shp{(B,64,960)} per camera};
+\node[op, text width=4.2cm] (slang) at (0,-12.0)  {$\times\sqrt{960}$\\ \shp{(B,L,960)}};
+\node[op, text width=4.2cm] (sst)   at (6,-12.0)  {add token axis\\ \shp{(B,1,960)}};
+
+\draw[arr] (pimg) -- (sig);
+\draw[arr] (sig)  -- (con);
+\draw[arr] (con)  -- (simg);
+\draw[arr] (ltok) -- (emb);
+\draw[arr] (emb)  -- (slang);
+\draw[arr] (pst)  -- (sproj);
+\draw[arr] (sproj) -- (sst);
+
+% ---------- prefix ----------
+\node[op, text width=17cm] (cat) at (0,-14.0) {\textbf{\texttt{embed\_prefix}}: concatenate
+  $[\,\text{img}_1,\dots,\text{img}_{n_\text{cam}},\ \text{language},\ \text{state}\,]$ $\rightarrow$
+  prefix embeddings \shp{(B,N,960)},\ $N = 64\,n_\text{cam} + L + 1$\\
+  attention flags $[0,\dots,0 \mid 0,\dots,0 \mid 1]$ + padding mask $\rightarrow$ 2-D prefix mask
+  (\texttt{create\_attention\_mask}),\quad position ids $=\mathrm{cumsum}(\text{pad})-1$};
+
+\draw[arr] (simg)  -- (simg  |- cat.north);
+\draw[arr] (slang) -- (slang |- cat.north);
+\draw[arr] (sst)   -- (sst   |- cat.north);
+
+% ---------- KV-cache prefill ----------
+\node[frozen, text width=14cm] (vlm) at (0,-16.1) {\textbf{KV-cache prefill}: once per action chunk
+  (\texttt{forward\_layers(fill\_kv\_cache=True)})\\
+  SmolVLM2 text model (Llama), first 16 of 32 layers, frozen;\ every layer: self-attention over the prefix\\
+  store post-RoPE $K_\ell, V_\ell$ \shp{(B,N,5,64)} for $\ell = 0,\dots,15$\quad (hidden-state output unused)};
+\draw[arr] (cat) -- (vlm);
+
+\node[cache, text width=5.0cm] (kv) at (1.5,-18.1) {\textbf{KV cache} (\texttt{past\_key\_values})\\ $\{(K_\ell, V_\ell)\}_{\ell=0}^{15}$, fixed during denoising};
+\draw[arr] (vlm.south -| kv.north) -- (kv.north);
+
+\node[data, text width=3.6cm] (noise) at (-6.5,-18.1) {$x_1 \sim \mathcal{N}(0, I)$\\ \shp{(B,50,32)}};
+
+% ---------- Euler integration / denoise_step ----------
+\node[train, text width=2.6cm] (ain)  at (-6.5,-20.1) {\texttt{action\_in\_proj}\\ Linear $32 \to 720$};
+\node[op,    text width=2.6cm] (temb) at (-6.5,-22.0) {sinusoidal emb.\ of $t$\\ dim 720, periods\\ $4{\cdot}10^{-3}$ to $4$};
+\node[train, text width=3.2cm] (mlp)  at (-2.6,-21.05) {concat \shp{(B,50,1440)}\\ Linear $1440 \to 720$\\ SiLU\\ Linear $720 \to 720$};
+\node[train, text width=3.8cm] (ae)   at (1.5,-21.05) {\textbf{Action expert} (trainable)\\ 16 Llama layers, hidden 720\\ even $\ell$: self-attention\\ odd $\ell$: cross-attention\\ final RMSNorm};
+\node[train, text width=2.6cm] (aout) at (5.2,-21.05) {last 50 tokens, fp32\\ \texttt{action\_out\_proj}\\ Linear $720 \to 32$};
+\node[op,    text width=2.8cm] (eul)  at (8.3,-21.05) {Euler step\\ $x_{t+\Delta t} = x_t + \Delta t\, v_t$\\ $\Delta t = -0.1$};
+
+\draw[arr] (noise) -- (ain) node[midway, right, lbl] {$x_t$ (initially $x_1$)};
+\draw[arr] (ain.east)  -- ++(0.4,0) |- ([yshift=4mm]mlp.west);
+\draw[arr] (temb.east) -- ++(0.4,0) |- ([yshift=-4mm]mlp.west);
+\draw[arr] (mlp)  -- (ae)   node[midway, above, lbl] {\shp{(B,50,720)}};
+\draw[arr] (ae)   -- (aout);
+\draw[arr] (aout) -- (eul)  node[midway, above, lbl] {$v_t$};
+\draw[arr, cachedraw] (kv) -- (ae) node[midway, right, lbl] {$K_\ell, V_\ell$ for layer $\ell$};
+
+% loop back: x_t and t to the next denoising step
+\coordinate (lpx) at (-8.6,0);
+\draw[arr] (eul.south) -- ++(0,-1.4) coordinate (lp1) -- (lp1 -| lpx) coordinate (lp2)
+           -- (lp2 |- ain.west) -- (ain.west);
+\draw[arr] (lp2 |- temb.west) -- (temb.west) node[midway, above, lbl] {$t$};
+\node[lbl, anchor=south] at (lp1 -| ae) {repeat \texttt{num\_steps}$=10$ times: $t = 1.0,\ 0.9,\ \dots,\ 0.1$ \quad ($t{=}1$: noise, $t{=}0$: actions)};
+
+\begin{scope}[on background layer]
+  \node[group, fit=(ain)(temb)(mlp)(ae)(aout)(eul)(lp1)(lp2),
+        label={[anchor=south east, font=\bfseries\footnotesize]north east:{Euler loop: \texttt{denoise\_step} $\times 10$}}] (loop) {};
+\end{scope}
+
+% ---------- post-processing ----------
+\node[op, text width=2.8cm] (unpad) at (8.3,-25.0)  {unpad: $x_0[:,:,{:}d_a]$\\ \shp{(B,50,d_a)}};
+\node[op, text width=2.9cm, dashed] (aloha) at (4.6,-25.0) {if \texttt{adapt\_to\_pi\_aloha}:\\ \texttt{\_pi\_aloha\_encode\_actions}};
+\node[op, text width=3.2cm] (queue) at (0.6,-25.0)  {action queue (deque)\\ extend with first\\ \texttt{n\_action\_steps}$=50$};
+\node[op, text width=2.4cm] (pop)   at (-3.4,-25.0) {\texttt{popleft()}\\ $a_t$\ \shp{(B,d_a)}};
+\node[op, text width=2.8cm] (post)  at (-7.2,-25.0) {\textbf{Postprocessor}\\ unnormalize (MEAN\_STD)\\ move to CPU};
+\node[data, text width=2.8cm] (robot) at (-7.2,-27.0) {action sent to robot};
+
+\draw[arr] (eul.east) -- ++(0.5,0) |- (unpad.east) node[pos=0.25, right, lbl] {$x_0$};
+\draw[arr] (unpad) -- (aloha);
+\draw[arr] (aloha) -- (queue);
+\draw[arr] (queue) -- (pop);
+\draw[arr] (pop)   -- (post);
+\draw[arr] (post)  -- (robot);
+
+% queue not empty: skip the model
+\draw[arr] (dec.east) -- (10.6,-3.8) node[pos=0.5, above, lbl] {no} -- (10.6,-26.5) -| (pop.south);
+
+% ---------- legend ----------
+\node[frozen, minimum width=6mm] (lg1) at (-1.0,-27.4) {};
+\node[lbl, right=1mm of lg1] {frozen VLM};
+\node[train, minimum width=6mm] (lg2) at (1.6,-27.4) {};
+\node[lbl, right=1mm of lg2] {trainable};
+\node[op, minimum width=6mm] (lg3) at (3.7,-27.4) {};
+\node[lbl, right=1mm of lg3] {parameter-free op};
+\node[cache, minimum width=6mm] (lg4) at (6.6,-27.4) {};
+\node[lbl, right=1mm of lg4] {KV cache};
+\end{tikzpicture}
+\end{document}

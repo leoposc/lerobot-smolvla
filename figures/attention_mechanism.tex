@@ -1,0 +1,113 @@
+\documentclass{standalone}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta}
+\begin{document}
+\definecolor{vlmfill}{RGB}{214,230,248}
+\definecolor{vlmdraw}{RGB}{45,100,170}
+\definecolor{aefill}{RGB}{253,224,197}
+\definecolor{aedraw}{RGB}{205,105,20}
+\definecolor{opfill}{RGB}{238,238,238}
+\definecolor{opdraw}{RGB}{110,110,110}
+\definecolor{cachefill}{RGB}{220,240,220}
+\definecolor{cachedraw}{RGB}{50,130,60}
+\newcommand{\shp}[1]{{\scriptsize\color{black!65}$#1$}}
+\tikzset{
+  base/.style={draw, rounded corners=2pt, align=center, font=\footnotesize,
+               inner sep=3pt, minimum height=7mm, line width=0.6pt},
+  frozen/.style={base, fill=vlmfill, draw=vlmdraw},
+  train/.style={base, fill=aefill, draw=aedraw},
+  op/.style={base, fill=opfill, draw=opdraw},
+  data/.style={base, fill=white, draw=black!70, dashed},
+  cache/.style={base, fill=cachefill, draw=cachedraw, line width=0.9pt},
+  arr/.style={-{Stealth[length=2.2mm]}, line width=0.7pt},
+  lbl/.style={font=\scriptsize, inner sep=1.5pt},
+  group/.style={draw=black!50, dashed, rounded corners=4pt, inner sep=8pt},
+  ttl/.style={font=\bfseries\small, align=left},
+}
+\begin{tikzpicture}
+
+\node[ttl, anchor=west] at (-2.4,1.9) {(a) VLM layer $\ell$: prefill\\ \normalfont\footnotesize once per action chunk};
+\node[ttl, anchor=west] at (5.6,1.9)  {(b) Expert layer $\ell$ even: self-attention\\ \normalfont\footnotesize every denoising step};
+\node[ttl, anchor=west] at (12.9,1.9) {(c) Expert layer $\ell$ odd: cross-attention\\ \normalfont\footnotesize every denoising step};
+
+% ---------------- (a) VLM layer ----------------
+\node[data, text width=3.6cm] (vh) at (0,0) {prefix hidden states $h_\ell$\\ \shp{(B,N,960)}};
+\node[frozen, text width=3.6cm] (vn) at (0,-1.4) {RMSNorm (960)};
+\node[frozen, text width=1.3cm] (vq) at (-1.7,-2.8) {\texttt{q\_proj}\\ $960{\to}960$};
+\node[frozen, text width=1.3cm] (vk) at (0,-2.8)    {\texttt{k\_proj}\\ $960{\to}320$};
+\node[frozen, text width=1.3cm] (vv) at (1.7,-2.8)  {\texttt{v\_proj}\\ $960{\to}320$};
+\node[op, text width=2.8cm] (vr) at (-0.85,-4.3) {RoPE on $Q, K$\\ pos.\ $=\mathrm{cumsum}(\text{pad})-1$};
+\node[frozen, text width=4.4cm] (va) at (0,-5.9) {GQA self-attention\\ 15 query / 5 KV heads, $d_h{=}64$\\ mask: 2-D prefix mask};
+\node[frozen, text width=4.4cm] (vo) at (0,-7.7) {\texttt{o\_proj} $960{\to}960$, $+$ residual\\ RMSNorm, SwiGLU MLP $960{\to}2560{\to}960$\\ $+$ residual $\rightarrow h_{\ell+1}$};
+
+\draw[arr] (vh) -- (vn);
+\draw[arr] (vn.south) -- ++(0,-0.3) -| (vq.north);
+\draw[arr] (vn.south) -- (vk.north);
+\draw[arr] (vn.south) -- ++(0,-0.3) -| (vv.north);
+\draw[arr] (vq.south) -- (vq.south |- vr.north);
+\draw[arr] (vk.south) -- (vk.south |- vr.north);
+\draw[arr] (vr.south) -- (vr.south |- va.north);
+\draw[arr] (vv.south) -- (vv.south |- va.north);
+\draw[arr] (va) -- (vo);
+
+% ---------------- KV cache ----------------
+\node[cache, text width=1.6cm] (kv) at (3.9,-3.55) {\textbf{KV cache}\\ layer $\ell$\\ $K_\ell, V_\ell$\\ \shp{(B,N,5,64)}};
+\draw[arr, cachedraw] (vv.east) -- (vv.east -| kv.west);
+\draw[arr, cachedraw] (vr.east) -- (vr.east -| kv.west) node[pos=0.8, below, lbl] {$K_\ell$};
+
+% ---------------- (b) expert self-attention layer ----------------
+\node[data, text width=3.6cm] (sh) at (8.2,0) {expert hidden states $h_\ell$\\ \shp{(B,50,720)}};
+\node[train, text width=3.6cm] (sn) at (8.2,-1.4) {RMSNorm (720)};
+\node[train, text width=1.3cm] (sv) at (6.5,-2.8) {\texttt{v\_proj}\\ $720{\to}320$};
+\node[train, text width=1.3cm] (sk) at (8.2,-2.8) {\texttt{k\_proj}\\ $720{\to}320$};
+\node[train, text width=1.3cm] (sq) at (9.9,-2.8) {\texttt{q\_proj}\\ $720{\to}960$};
+\node[op, text width=2.8cm] (sr) at (9.05,-4.3) {RoPE on $Q, K$\\ pos.\ $=N_\text{valid}+0,\dots,49$};
+\node[op, text width=3.6cm] (scat) at (7.4,-5.75) {concat with cache\\ $K=[K_\ell;\,K^\text{AE}]$,\ $V=[V_\ell;\,V^\text{AE}]$\\ \shp{(B,N{+}50,5,64)}};
+\node[train, text width=4.4cm] (sa) at (8.2,-7.5) {GQA attention, 15 Q / 5 KV heads\\ mask: [prefix padding $\mid$ causal\\ over the 50 action tokens]};
+\node[train, text width=4.4cm] (so) at (8.2,-9.2) {\texttt{o\_proj} $960{\to}720$, $+$ residual\\ RMSNorm, SwiGLU MLP $720{\to}2048{\to}720$\\ $+$ residual $\rightarrow h_{\ell+1}$};
+
+\draw[arr] (sh) -- (sn);
+\draw[arr] (sn.south) -- ++(0,-0.3) -| (sv.north);
+\draw[arr] (sn.south) -- (sk.north);
+\draw[arr] (sn.south) -- ++(0,-0.3) -| (sq.north);
+\draw[arr] (sk.south) -- (sk.south |- sr.north);
+\draw[arr] (sq.south) -- (sq.south |- sr.north);
+\draw[arr] (sv.south) -- (sv.south |- scat.north);
+\draw[arr] (sk.south |- sr.south) -- (sk.south |- scat.north) node[midway, right, lbl] {$K$};
+\draw[arr] (sq.south |- sr.south) -- (sq.south |- sa.north) node[pos=0.3, right, lbl] {$Q$};
+\draw[arr] (scat.south) -- (scat.south |- sa.north);
+\draw[arr] (sa) -- (so);
+\draw[arr, cachedraw] (kv.east) -- ++(0.25,0) |- (scat.west);
+
+% ---------------- (c) expert cross-attention layer ----------------
+\node[data, text width=2.4cm]  (ch) at (14.3,0)    {expert hidden states $h_\ell$\\ \shp{(B,50,720)}};
+\node[train, text width=2.4cm] (cn) at (14.3,-1.4) {RMSNorm (720)};
+\node[train, text width=2.4cm] (cq) at (14.3,-2.8) {\texttt{q\_proj}\\ $720{\to}960$};
+\node[op, text width=2.4cm]    (cr) at (14.3,-4.3) {RoPE on $Q$ only\\ pos.\ $=0,\dots,49$};
+\node[op, text width=2.6cm]    (cres) at (17.2,-1.4) {reshape\\ \shp{(B,N,320)}};
+\node[train, text width=2.6cm] (ckv)  at (17.2,-2.8) {\texttt{k\_proj}, \texttt{v\_proj}\\ $320{\to}320$ each};
+\node[op, text width=2.6cm]    (cnr)  at (17.2,-4.3) {no RoPE ($K_\ell$\\ already rotated)\\ \shp{(B,N,5,64)}};
+\node[train, text width=4.4cm] (ca) at (15.75,-5.95) {GQA cross-attention\\ $Q$: action tokens,\ $K, V$: prefix only\\ mask: prefix padding};
+\node[train, text width=4.4cm] (co) at (15.75,-7.75) {\texttt{o\_proj} $960{\to}720$, $+$ residual\\ RMSNorm, SwiGLU MLP $720{\to}2048{\to}720$\\ $+$ residual $\rightarrow h_{\ell+1}$};
+
+\draw[arr] (ch) -- (cn);
+\draw[arr] (cn) -- (cq);
+\draw[arr] (cq) -- (cr);
+\draw[arr] (cr.south) -- (cr.south |- ca.north);
+\draw[arr] (cres) -- (ckv);
+\draw[arr] (ckv) -- (cnr);
+\draw[arr] (cnr.south) -- (cnr.south |- ca.north);
+\draw[arr] (ca) -- (co);
+\coordinate (toprow) at (0,1.0);
+\draw[arr, cachedraw] (kv.north) -- (kv.north |- toprow) -- (cres.north |- toprow)
+      node[pos=0.5, above, lbl] {$K_\ell, V_\ell$ of the same layer index (no concatenation)} -- (cres.north);
+
+% ---------------- footnote ----------------
+\node[font=\footnotesize, align=left, anchor=north west, text width=19.5cm] at (-2.4,-10.4) {%
+  Layers interleave: $\ell = 0,2,\dots,14$ self-attention, $\ell = 1,3,\dots,15$ cross-attention
+  (\texttt{attention\_mode="cross\_attn"}, \texttt{self\_attn\_every\_n\_layers}$=2$).
+  With \texttt{num\_expert\_layers}$=-1$ there are 16 expert layers, so expert layer $\ell$ is paired with VLM layer $\ell$.
+  Expert hidden size $720 = 0.75 \cdot 960$; both streams use the VLM head layout (15 query heads, 5 KV heads, $d_h = 64$),
+  so each KV head serves 3 query heads (GQA). Attention logits $QK^\top/\sqrt{64}$ and softmax in fp32.};
+\end{tikzpicture}
+\end{document}
