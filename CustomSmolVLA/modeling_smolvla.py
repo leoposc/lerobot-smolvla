@@ -859,13 +859,6 @@ class FlowMatching(nn.Module):
         num_kv_groups = num_att_heads // num_kv_heads
         big_neg = torch.finfo(torch.float32).min
 
-        print("Peforming GQA: ")
-        print(f"Queries shape: {queries.shape}")
-        print(f"Keys shape: {keys.shape}")
-        print(f"Values shape: {values.shape}")
-        print("=" * 50, "\n")
-
-
         batch_size, seq_len = keys.shape[:2]
 
         # Repeat every KV head for its group of query heads
@@ -907,7 +900,6 @@ class FlowMatching(nn.Module):
                 or "cross" not in self.config.attention_mode
                 or (self.config.self_attn_every_n_layers > 0 and layer_idx % self.config.self_attn_every_n_layers == 0)
             )
-            print(f"Performing self-attention: {use_self_attn}")
             attention = self.self_attention if use_self_attn else self.cross_attention
             att_outputs = attention(
                 model_layers,
